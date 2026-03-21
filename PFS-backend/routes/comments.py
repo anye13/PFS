@@ -107,6 +107,24 @@ async def create_comment(
     """
     comment = crud.create_comment(db, comment_data, post_id, current_user.id)
     
+    # 获取帖子信息，创建通知
+    post = crud.get_post(db, post_id)
+    if post and post.author_id != current_user.id:
+        # 创建评论通知
+        try:
+            crud.create_notification(
+                db=db,
+                recipient_id=post.author_id,  # 帖子作者收到通知
+                actor_id=current_user.id,     # 当前用户发起的动作
+                post_id=post_id,
+                notification_type="comment",
+                comment_id=comment.id,
+                content=comment_data.content[:200]  # 保存评论内容前 200 字符
+            )
+        except Exception as e:
+            # 通知创建失败不影响评论创建
+            print(f"创建通知失败：{e}")
+    
     comment_data_response = {
         "comment_id": comment.id,
         "content": comment.content,

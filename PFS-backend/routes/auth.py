@@ -4,8 +4,9 @@ from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from typing import Optional
 import jwt
+import random
 
-# 分别导入所需的模块，而不是从app导入
+# 分别导入所需的模块，而不是从 app 导入
 import schemas
 import models
 import database
@@ -239,4 +240,88 @@ async def verify_token(current_user: models.User = Depends(get_current_user)):
             "username": current_user.username
         },
         message="令牌有效"
+    )
+
+
+@router.post("/request-password-reset")
+async def request_password_reset(
+    request_data: schemas.PasswordResetRequest,
+    db: Session = Depends(database.get_db)
+):
+    """
+    请求重置密码（发送验证码）
+    """
+    # 查找用户
+    user = crud.get_user_by_email(db, request_data.email)
+    if not user:
+        # 为了安全起见，即使邮箱不存在也返回成功
+        return success_response(
+            message="验证码已发送到您的邮箱（如果该邮箱已注册）",
+            data={"email_sent": True}
+        )
+    
+    # 生成验证码
+    code = models.PasswordResetCode.generate_code()
+    expires_at = models.PasswordResetCode.get_default_expires_at()
+    
+    # 创建或更新验证码
+    crud.create_reset_code(db, user.id, code, expires_at)
+    
+    # TODO: 实际项目中应该调用邮件服务发送邮件
+    # 这里只是在控制台输出验证码用于测试
+    print(f"密码重置验证码 - 邮箱：{user.email}, 验证码：{code}, 过期时间：{expires_at}")
+    
+    # 模拟发送邮件
+    # await send_reset_email(user.email, code)
+    
+    return success_response(
+        message="验证码已发送到您的邮箱",
+        data={
+            "email_sent": True,
+            "expires_in_minutes": 10
+        }
+    )
+
+
+@router.post("/reset-password")
+async def reset_password(
+    reset_data: schemas.PasswordResetVerify,
+    db: Session = Depends(database.get_db)
+):
+    """
+    重置密码（验证验证码并设置新密码）
+    """
+    # 查找用户
+    user = crud.get_user_by_email(db, reset_data.email)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="邮箱未注册"
+        )
+    
+    # 验证验证码
+    reset_code = crud.get_reset_code(db, user.id, reset_data.code)
+    if not reset_code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="验证码错误或已过期"
+        )
+    
+    # 验证新密码长度
+    if len(reset_data.new_password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="密码长度至少 6 位"
+        )
+    
+    # 更新密码
+    hashed_password = get_password_hash(reset_data.new_password)
+    crud.update_user_password(db, user.id, hashed_password)
+    
+    # 标记验证码为已使用
+    crud.mark_reset_code_as_used(db, reset_code.id)
+    
+    return success_response(
+        message="密码重置成功",
+        data={"success": True}
     )

@@ -50,3 +50,13 @@ class UserStatusUpdate(BaseModel):
 
 class UserRoleUpdate(BaseModel):
     role: str  # "user" 或 "admin"
+
+
+class PasswordResetRequest(BaseModel):
+    email: str
+
+
+class PasswordResetVerify(BaseModel):
+    email: str
+    code: str
+    new_password: str

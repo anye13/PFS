@@ -24,3 +24,15 @@ class TokenResponse(BaseModel):
     message: str
     data: dict
     timestamp: datetime
+
+
+class PasswordResetRequest(BaseModel):
+    """请求重置密码（发送验证码）"""
+    email: str
+
+
+class PasswordResetVerify(BaseModel):
+    """验证重置密码（验证码并设置新密码）"""
+    email: str
+    code: str
+    new_password: str

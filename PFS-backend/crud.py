@@ -1,9 +1,9 @@
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import and_, func
 from typing import List, Tuple, Optional
+from datetime import datetime, date
 import models, schemas  # 修改为绝对导入
 from core import security  # 修改为绝对导入
-from datetime import datetime
 
 
 # 用户相关操作
@@ -403,14 +403,10 @@ def create_pet(
     gender: Optional[str],
     weight: Optional[float],
     owner_id: int,
-    avatar=None
+    avatar_url: Optional[str] = None,
+    birthday: Optional[date] = None,
+    is_neutered: bool = False
 ):
-    avatar_url = None
-    if avatar:
-        # 保存上传的头像文件
-        # 这里应该实现文件保存逻辑
-        avatar_url = f"/static/pets/{avatar.filename}"
-    
     db_pet = models.Pet(
         name=name,
         species=species,
@@ -419,7 +415,9 @@ def create_pet(
         gender=gender,
         weight=weight,
         owner_id=owner_id,
-        avatar_url=avatar_url
+        avatar_url=avatar_url,
+        birthday=birthday,
+        is_neutered=is_neutered
     )
     
     db.add(db_pet)
@@ -532,12 +530,21 @@ def get_pet_health_records(db: Session, pet_id: int, page: int, size: int, recor
 def create_health_record(db: Session, pet_id: int, record_data: schemas.HealthRecordCreate):
     record_date = datetime.fromisoformat(record_data.record_date) if isinstance(record_data.record_date, str) else record_data.record_date
     
+    # 处理下次提醒日期
+    next_reminder_date = None
+    if hasattr(record_data, 'next_reminder_date') and record_data.next_reminder_date:
+        if isinstance(record_data.next_reminder_date, str):
+            next_reminder_date = datetime.strptime(record_data.next_reminder_date, '%Y-%m-%d').date()
+        else:
+            next_reminder_date = record_data.next_reminder_date
+    
     db_record = models.HealthRecord(
         pet_id=pet_id,
         record_type=record_data.record_type,
         value=record_data.value,
         notes=record_data.notes,
-        record_date=record_date
+        record_date=record_date,
+        next_reminder_date=next_reminder_date
     )
     
     db.add(db_record)
@@ -1042,3 +1049,227 @@ def batch_update_posts_date_range(db: Session, post_ids: List[int], start_date: 
     except Exception as e:
         db.rollback()
         raise e
+
+
+# ====================
+# 通知相关操作
+# ====================
+
+def create_notification(
+    db: Session,
+    recipient_id: int,
+    actor_id: int,
+    post_id: int,
+    notification_type: str,
+    comment_id: Optional[int] = None,
+    content: Optional[str] = None
+):
+    """创建通知"""
+    # 检查是否已存在相同的通知（避免重复）
+    existing = db.query(models.Notification).filter(
+        models.Notification.recipient_id == recipient_id,
+        models.Notification.actor_id == actor_id,
+        models.Notification.post_id == post_id,
+        models.Notification.notification_type == notification_type
+    ).first()
+    
+    if existing:
+        # 更新现有通知的时间
+        existing.created_at = datetime.utcnow()
+        existing.is_read = False
+        if content:
+            existing.content = content
+        db.commit()
+        db.refresh(existing)
+        return existing
+    
+    # 创建新通知
+    notification = models.Notification(
+        recipient_id=recipient_id,
+        actor_id=actor_id,
+        post_id=post_id,
+        notification_type=notification_type,
+        comment_id=comment_id,
+        content=content
+    )
+    db.add(notification)
+    db.commit()
+    db.refresh(notification)
+    return notification
+
+
+def get_notifications(
+    db: Session,
+    recipient_id: int,
+    notification_type: Optional[str] = None,
+    page: int = 1,
+    size: int = 20
+):
+    """获取用户的通知列表"""
+    offset = (page - 1) * size
+    query = db.query(models.Notification).filter(
+        models.Notification.recipient_id == recipient_id
+    )
+    
+    # 按类型筛选
+    if notification_type and notification_type != 'all':
+        query = query.filter(models.Notification.notification_type == notification_type)
+    
+    # 获取总数
+    total = query.count()
+    
+    # 按时间倒序排列，获取分页数据
+    notifications = query.order_by(
+        models.Notification.created_at.desc()
+    ).offset(offset).limit(size).all()
+    
+    return notifications, total
+
+
+def get_unread_count(db: Session, recipient_id: int):
+    """获取未读通知数量"""
+    return db.query(models.Notification).filter(
+        models.Notification.recipient_id == recipient_id,
+        models.Notification.is_read == False
+    ).count()
+
+
+def mark_notification_as_read(db: Session, notification_id: int, recipient_id: int):
+    """标记通知为已读"""
+    notification = db.query(models.Notification).filter(
+        models.Notification.notification_id == notification_id,
+        models.Notification.recipient_id == recipient_id
+    ).first()
+    
+    if notification:
+        notification.is_read = True
+        db.commit()
+        db.refresh(notification)
+    
+    return notification
+
+
+def mark_multiple_as_read(db: Session, recipient_id: int, notification_ids: List[int]):
+    """批量标记通知为已读"""
+    try:
+        updated_count = db.query(models.Notification).filter(
+            models.Notification.notification_id.in_(notification_ids),
+            models.Notification.recipient_id == recipient_id
+        ).update({models.Notification.is_read: True}, synchronize_session=False)
+        db.commit()
+        return updated_count
+    except Exception as e:
+        db.rollback()
+        raise e
+
+
+def delete_notification(db: Session, notification_id: int, recipient_id: int):
+    """删除通知"""
+    notification = db.query(models.Notification).filter(
+        models.Notification.notification_id == notification_id,
+        models.Notification.recipient_id == recipient_id
+    ).first()
+    
+    if notification:
+        db.delete(notification)
+        db.commit()
+        return True
+    
+    return False
+
+
+# 宠物相册相关 CRUD 操作
+def get_pet_photos(db: Session, pet_id: int) -> List[models.PetPhoto]:
+    """获取宠物的所有照片"""
+    return db.query(models.PetPhoto).filter(
+        models.PetPhoto.pet_id == pet_id
+    ).order_by(models.PetPhoto.is_primary.desc(), models.PetPhoto.created_at.desc()).all()
+
+
+def create_pet_photo(db: Session, pet_id: int, photo_url: str, description: Optional[str] = None, is_primary: bool = False):
+    """创建宠物照片记录"""
+    # 如果是主图，先将该宠物的其他主图设为非主图
+    if is_primary:
+        db.query(models.PetPhoto).filter(
+            models.PetPhoto.pet_id == pet_id,
+            models.PetPhoto.is_primary == True
+        ).update({models.PetPhoto.is_primary: False})
+    
+    db_photo = models.PetPhoto(
+        pet_id=pet_id,
+        photo_url=photo_url,
+        description=description,
+        is_primary=is_primary
+    )
+    
+    db.add(db_photo)
+    db.commit()
+    db.refresh(db_photo)
+    return db_photo
+
+
+def delete_pet_photo(db: Session, photo_id: int):
+    """删除宠物照片"""
+    db_photo = db.query(models.PetPhoto).filter(models.PetPhoto.id == photo_id).first()
+    if db_photo:
+        db.delete(db_photo)
+        db.commit()
+        return True
+    return False
+
+
+# ====================
+# 密码重置相关操作
+# ====================
+
+def create_reset_code(db: Session, user_id: int, code: str, expires_at: datetime):
+    """创建或更新重置密码验证码"""
+    # 检查是否已有未过期的验证码
+    existing = db.query(models.PasswordResetCode).filter(
+        models.PasswordResetCode.user_id == user_id,
+        models.PasswordResetCode.expires_at > datetime.utcnow(),
+        models.PasswordResetCode.is_used == False
+    ).first()
+    
+    if existing:
+        # 更新现有验证码
+        existing.code = code
+        existing.expires_at = expires_at
+        existing.created_at = datetime.utcnow()
+        db.commit()
+        db.refresh(existing)
+        return existing
+    else:
+        # 创建新验证码
+        reset_code = models.PasswordResetCode(
+            user_id=user_id,
+            code=code,
+            expires_at=expires_at
+        )
+        db.add(reset_code)
+        db.commit()
+        db.refresh(reset_code)
+        return reset_code
+
+
+def get_reset_code(db: Session, user_id: int, code: str):
+    """验证重置密码验证码"""
+    return db.query(models.PasswordResetCode).filter(
+        models.PasswordResetCode.user_id == user_id,
+        models.PasswordResetCode.code == code,
+        models.PasswordResetCode.expires_at > datetime.utcnow(),
+        models.PasswordResetCode.is_used == False
+    ).first()
+
+
+def mark_reset_code_as_used(db: Session, reset_code_id: int):
+    """标记验证码为已使用"""
+    reset_code = db.query(models.PasswordResetCode).filter(
+        models.PasswordResetCode.id == reset_code_id
+    ).first()
+    
+    if reset_code:
+        reset_code.is_used = True
+        db.commit()
+        return True
+    return False

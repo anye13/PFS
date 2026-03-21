@@ -203,3 +203,47 @@ async def get_followers(
     }
     
     return success_response(data=pagination_data, message="获取成功")
+
+
+@router.get("/{user_id}/favorites", response_model=schemas.ResponseModel)
+async def get_user_favorites(
+    user_id: int,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, le=50),
+    db: Session = Depends(database.get_db)
+):
+    """
+    获取用户收藏的帖子列表
+    """
+    favorites, total = crud.get_user_favorites(db, user_id, page, size)
+    
+    favorite_list = []
+    for fav in favorites:
+        post = fav.post
+        post_data = {
+            "post_id": post.id,
+            "title": post.title,
+            "content_preview": post.content[:100] if post.content else "",
+            "cover_image": post.cover_image,
+            "user": {
+                "user_id": post.author.id,
+                "username": post.author.username,
+                "avatar_url": post.author.avatar_url
+            },
+            "like_count": len(post.likes),
+            "comment_count": len(post.comments),
+            "hashtags": [tag.name for tag in post.hashtags],
+            "created_at": post.created_at.isoformat(),
+            "has_liked": False
+        }
+        favorite_list.append(post_data)
+    
+    pagination_data = {
+        "items": favorite_list,
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size
+    }
+    
+    return success_response(data=pagination_data, message="获取成功")

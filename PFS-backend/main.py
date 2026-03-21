@@ -8,7 +8,7 @@ import os
 # 添加项目根目录到sys.path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from routes import auth, users, posts, comments, pets, ai, messages, uploads, admin, search
+from routes import auth, users, posts, comments, pets, ai, messages, uploads, admin, search, notifications
 from database import engine
 import models
 
@@ -47,6 +47,7 @@ app.include_router(messages.router, prefix=API_V1_STR)
 app.include_router(uploads.router, prefix=API_V1_STR)
 app.include_router(admin.router, prefix=API_V1_STR)
 app.include_router(search.router, prefix=API_V1_STR)
+app.include_router(notifications.router, prefix=API_V1_STR)
 
 
 @app.get("/")
